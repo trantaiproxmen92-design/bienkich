@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Phòng Họp 7 AI Studio — Google AI Studio • Google Flow • Muse Cookie</title>
+    <link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+<div id="appShell" class="app-shell">
+    <!-- LEFT SIDEBAR (CLEAN & FOCUSED: AI STUDIO + GOOGLE FLOW + MUSE COOKIE) -->
+    <aside class="sidebar" id="sidebar">
+        <div class="brand">
+            <div class="brand-mark">7AI</div>
+            <div class="brand-text">
+                <h1>Cinema Studio</h1>
+                <span>AI Studio • Flow • Muse Cookie</span>
+            </div>
+        </div>
+
+        <button id="btnOpenNewRoom" class="btn btn-oneclick btn-block">
+            <span>⚡</span> Chủ đề mới • 1-Click Tự Động
+        </button>
+
+        <div class="sidebar-quick-cfg">
+            <button id="btnOpenVideoSettings" class="provider-pill" title="Cấu hình Google Flow (Nano Banana 3 & Video) và Muse Login Cookie">
+                <span class="provider-dot live" id="videoProviderDot"></span>
+                <span class="provider-text" id="videoProviderLabel">Flow • Veo 3.1 Lite [LP]</span>
+                <span class="provider-gear">⚙</span>
+            </button>
+        </div>
+
+        <div class="sidebar-section">
+            <div class="section-header">
+                <span>DỰ ÁN PHÒNG HỌP</span>
+                <span class="badge-count" id="roomCountBadge">0</span>
+            </div>
+            <div id="roomList" class="room-list"></div>
+        </div>
+
+        <div class="sidebar-section sidebar-roster">
+            <div class="section-header">
+                <span>7 AI CHIA ROLE RẠCH RÒI</span>
+                <span class="section-hint">Bấm để gọi</span>
+            </div>
+            <div id="agentRoster" class="agent-roster"></div>
+        </div>
+    </aside>
+
+    <!-- MAIN STUDIO WORKSPACE -->
+    <main class="main-area">
+        <!-- CLEAN STUDIO HEADER -->
+        <header class="room-header">
+            <div class="room-header-left">
+                <button id="btnToggleSidebar" class="icon-btn" title="Thu gọn / Mở rộng Sidebar">☰</button>
+                <div class="room-header-info">
+                    <div class="room-title-row">
+                        <h2 id="roomTitle">Đang tải dự án...</h2>
+                        <span id="roomStatusBadge" class="status-badge status-idle">Sẵn sàng</span>
+                        <span id="usageStatsBadge" class="usage-pill" title="Số lượt phát biểu đã lưu từ Google AI Studio">💬 0 lượt</span>
+                    </div>
+                    <div id="roomBriefMeta" class="brief-meta"></div>
+                </div>
+            </div>
+
+            <div class="room-header-actions">
+                <div class="oneclick-header-group" title="1-Click tự động 4 pha: Họp 7 AI & viết prompt → Tạo ảnh 16:9 → Tạo video → Ghép Final-Cut.mp4">
+                    <select id="headerOneClickScope" class="oneclick-scope-select" aria-label="Phạm vi tạo Video 1-Click">
+                        <option value="TOP_2" selected>⚡ 2 Shot chính</option>
+                        <option value="ALL_SHOTS">🎬 Toàn bộ Shot</option>
+                        <option value="IMAGES_ONLY">🖼 Chỉ Ảnh 16:9</option>
+                    </select>
+                    <button id="btnOneClickRun" class="btn btn-oneclick btn-sm">⚡ 1-Click Tự Động 4 Pha</button>
+                </div>
+                <button id="btnStop" class="btn btn-danger btn-sm hidden">⏹ Dừng</button>
+                <a id="btnOpenFlowHeader" class="btn btn-secondary btn-sm" href="https://flow.google.com/u/5/project/a54a8096-11c9-41b7-8756-217001f1a348/chat/new" target="_blank" rel="noopener">
+                    🌊 Mở Google Flow ↗
+                </a>
+                <button id="btnSyncStale" class="btn btn-warning btn-sm hidden">🔄 Đồng bộ</button>
+                <a id="btnExportPrintTop" class="icon-btn" href="#" target="_blank" title="Mở Bản in Production Book / PDF">🖨️</a>
+                <button id="btnToggleTheme" class="icon-btn" title="Chuyển giao diện Tối / Sáng">🌙</button>
+            </div>
+        </header>
+
+        <!-- CLEAN SINGLE-ROW VIEW TABS -->
+        <nav class="view-tabs">
+            <button class="tab-btn active" data-tab="meeting">
+                💬 Phòng họp 7 AI (Google AI Studio)
+            </button>
+            <button class="tab-btn" data-tab="storyboard">
+                🎬 Google Flow &amp; Muse Studio <span id="storyboardCountPill" class="tab-pill">0/0</span>
+            </button>
+            <button class="tab-btn" data-tab="roles">
+                🎭 Chia Role &amp; Prompt
+            </button>
+            <button class="tab-btn" data-tab="bible">
+                📘 Hồ sơ Sản xuất
+            </button>
+            <div class="tabs-right">
+                <label class="toggle-chip" title="Chặng 3 (Kịch bản) và Chặng 5 (Storyboard) tự gợi ý lượt Phản biện đối trọng → v2">
+                    <input type="checkbox" id="toggleAutoDebate" checked>
+                    <span>⚔ Phản biện C3 &amp; C5</span>
+                </label>
+                <label class="toggle-chip" title="Tạm dừng sau mỗi chặng để Chủ tọa duyệt trước khi sang chặng kế">
+                    <input type="checkbox" id="togglePauseApproval">
+                    <span>✋ Chờ duyệt</span>
+                </label>
+                <button id="btnTogglePipeline" class="icon-btn-sm" title="Thu gọn / Mở rộng thanh 7 chặng">▾ 7 Chặng</button>
+                <span id="sseIndicator" class="sse-badge">● Live</span>
+            </div>
+        </nav>
+
+        <!-- TAB 1: GOOGLE AI STUDIO 7-AI MEETING ROOM + 1-CLICK 4-PHASE HUD -->
+        <section id="tab-meeting" class="tab-panel active">
+            <!-- RETURN RIBBON WHEN VIEWING HIDDEN 7-AI TRANSCRIPT -->
+            <div id="oneClickReturnRibbon" class="oneclick-return-ribbon hidden">
+                <span id="oneClickReturnText">👁 Bạn đang xem <strong>Biên bản họp 7 AI &amp; Google AI Studio Cockpit</strong>.</span>
+                <button id="btnReturnToOneClickView" class="btn btn-oneclick btn-sm">⚡ Quay lại Màn Hình Thành Phẩm 1-Click</button>
+            </div>
+
+            <!-- 1-CLICK 4-PHASE SILENT HUD & RESULT SHOWCASE -->
+            <div id="oneClickHud" class="oneclick-hud hidden"></div>
+
+            <!-- COLLAPSIBLE 7-STAGE PIPELINE TRACKER -->
+            <div id="pipelineBar" class="pipeline-bar">
+                <div class="pipeline-bar-top">
+                    <span class="pipeline-title">LUỒNG BÀN GIAO 7 CHẶNG TRÊN GOOGLE AI STUDIO (NHẤN CHẶNG ĐỂ CHỌN LƯỢT / PHẢN BIỆN)</span>
+                    <span id="pipelineProgressText" class="pipeline-progress">0/7 chặng</span>
+                </div>
+                <div id="pipelineTrack" class="pipeline-track"></div>
+            </div>
+
+            <!-- APPROVAL CALLOUT BANNER -->
+            <div id="approvalBanner" class="approval-banner hidden"></div>
+
+            <!-- GOOGLE AI STUDIO WEB BRIDGE COCKPIT (ONLY MEETING ENGINE — ZERO API) -->
+            <div id="aiStudioCockpit" class="cockpit-shell">
+                <div class="cockpit-header">
+                    <div class="cockpit-title-wrap">
+                        <span class="cockpit-badge">🌐 GOOGLE AI STUDIO</span>
+                        <div class="mode-segmented">
+                            <button type="button" id="btnCockpitModeMaster" class="seg-btn active">⚡ 1-Lượt Trọn 7 AI</button>
+                            <button type="button" id="btnCockpitModeSingle" class="seg-btn">🎯 Từng chặng lẻ</button>
+                        </div>
+                        <strong id="cockpitTurnTitle">Đang nạp Prompt...</strong>
+                        <span id="cockpitTokenEstimate" class="cockpit-meta"></span>
+                    </div>
+                    <div class="cockpit-head-actions">
+                        <div id="cockpitSingleSelects" class="hidden" style="display:flex;gap:6px;flex-wrap:wrap">
+                            <select id="cockpitStageSelect" class="cockpit-select" title="Chọn chặng gửi sang AI Studio"></select>
+                            <select id="cockpitAgentSelect" class="cockpit-select" title="Chọn vai trò AI"></select>
+                            <select id="cockpitTurnTypeSelect" class="cockpit-select" title="Loại lượt họp">
+                                <option value="DRAFT">📝 Bản bàn giao chính</option>
+                                <option value="CRITIQUE">⚔ Phản biện đối trọng</option>
+                                <option value="ARBITRATION">⚖ Đạo diễn phân xử</option>
+                                <option value="REVISION">✨ Hoàn thiện bản v2</option>
+                                <option value="DISCUSSION">💬 Hỏi trực tiếp AI</option>
+                            </select>
+                        </div>
+                        <button id="btnToggleCockpitBody" class="icon-btn-sm" title="Thu gọn / Mở rộng khung Google AI Studio">▴ Thu gọn</button>
+                    </div>
+                </div>
+
+                <div id="cockpitBody" class="cockpit-body">
+                    <!-- MODE A: ONE-CLICK 1-PASS MASTER PROMPT FOR ALL 7 AI -->
+                    <div id="cockpitMasterPane" class="cockpit-grid">
+                        <div class="cockpit-step">
+                            <div class="cockpit-step-label">BƯỚC 1 — COPY 1 LẦN GỬI SANG GOOGLE AI STUDIO (KHÔNG CẦN API KEY)</div>
+                            <input id="masterHostNote" type="text" class="cockpit-note-input"
+                                   placeholder="Yêu cầu thêm cho 7 AI (tùy chọn — VD: Làm đậm cảm xúc, tối đa 6 Shot)...">
+                            <div class="cockpit-btn-row">
+                                <button id="btnCopyMasterAndOpen" class="btn btn-oneclick">
+                                    ⚡ Copy Master Prompt 7 AI &amp; Mở AI Studio ↗
+                                </button>
+                                <button id="btnToggleMasterPreview" class="btn btn-ghost btn-sm">
+                                    👁 Xem Prompt
+                                </button>
+                            </div>
+                            <pre id="masterPromptPreview" class="cockpit-preview hidden"></pre>
+                        </div>
+
+                        <div class="cockpit-step">
+                            <div class="cockpit-step-label">BƯỚC 2 — DÁN TOÀN BỘ KẾT QUẢ TỪ AI STUDIO → TỰ TÁCH 7 CHẶNG &amp; SANG FLOW</div>
+                            <textarea id="masterPasteInput" class="cockpit-paste" rows="3"
+                                      placeholder="Copy toàn bộ câu trả lời 7 chặng từ aistudio.google.com rồi bấm '📋 Dán từ Clipboard' hoặc Ctrl+V vào đây..."></textarea>
+                            <div class="cockpit-btn-row">
+                                <button id="btnPasteMasterClipboard" class="btn btn-secondary btn-sm">📋 Dán từ Clipboard</button>
+                                <button id="btnSubmitMasterBundle" class="btn btn-emerald">⚡ Tự tách 7 Chặng &amp; Tạo gói Google Flow →</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- MODE B: STAGE-BY-STAGE / DEBATE SINGLE TURN -->
+                    <div id="cockpitSinglePane" class="hidden">
+                        <div id="cockpitPendingBar" class="cockpit-pending-bar"></div>
+                        <div class="cockpit-grid">
+                            <div class="cockpit-step">
+                                <div class="cockpit-step-label">BƯỚC 1 — GỬI ĐÚNG 1 ROLE SANG GOOGLE AI STUDIO</div>
+                                <input id="cockpitHostNote" type="text" class="cockpit-note-input"
+                                       placeholder="Ghi chú/chỉ đạo thêm cho vai trò này (tùy chọn)...">
+                                <div class="cockpit-btn-row">
+                                    <button id="btnCopyAndOpenAiStudio" class="btn btn-amber">
+                                        📋 Copy Prompt &amp; Mở AI Studio ↗
+                                    </button>
+                                    <button id="btnCopySystemOnly" class="btn btn-secondary btn-sm">Copy System</button>
+                                    <button id="btnCopyHandoffOnly" class="btn btn-secondary btn-sm">Copy Yêu cầu</button>
+                                    <button id="btnTogglePromptPreview" class="btn btn-ghost btn-sm">👁 Xem Prompt</button>
+                                </div>
+                                <pre id="cockpitPromptPreview" class="cockpit-preview hidden"></pre>
+                            </div>
+
+                            <div class="cockpit-step">
+                                <div class="cockpit-step-label">BƯỚC 2 — DÁN KẾT QUẢ TỪ GOOGLE AI STUDIO TRẢ VỀ PHÒNG HỌP</div>
+                                <textarea id="cockpitPasteInput" class="cockpit-paste" rows="3"
+                                          placeholder="Dán câu trả lời từ aistudio.google.com vào đây rồi bấm Lưu..."></textarea>
+                                <div class="cockpit-btn-row">
+                                    <button id="btnPasteClipboard" class="btn btn-secondary btn-sm">📋 Dán từ Clipboard</button>
+                                    <button id="btnSubmitAiStudio" class="btn btn-emerald">✓ Lưu &amp; Sang lượt kế →</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ROLE FILTER BAR -->
+            <div id="roleFilterBar" class="role-filter-bar"></div>
+
+            <!-- TRANSCRIPT FEED -->
+            <div id="meetingFeed" class="meeting-feed"></div>
+
+            <!-- QUICK HOST BAR (LOAD PROMPT STRAIGHT INTO GOOGLE AI STUDIO COCKPIT) -->
+            <div class="composer-shell">
+                <div class="quick-audits">
+                    <span class="quick-label">Nạp nhanh sang AI Studio:</span>
+                    <button class="chip-btn" data-audit="psychological_audit">🧠 Kiểm toán tâm lý (@nhanvat)</button>
+                    <button class="chip-btn" data-audit="sonic_sync_audit">🎙️ Đối chiếu âm thanh (@amthanh_kb)</button>
+                    <button class="chip-btn" data-audit="editing_audit">✂️ Rà lỗi khó dựng (@dungphim)</button>
+                    <button class="chip-btn" data-audit="director_signoff">🎬 Tổng duyệt (@daodien)</button>
+                </div>
+                <div class="composer-row">
+                    <select id="targetAgentSelect" class="target-select"></select>
+                    <textarea id="chatInput" class="chat-input" rows="1"
+                              placeholder="Nhập câu hỏi / yêu cầu chỉnh sửa cho vai trò AI → nạp sẵn vào Google AI Studio Cockpit..."></textarea>
+                    <button id="btnSendChat" class="btn btn-amber send-btn">Nạp sang AI Studio</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- TAB 2: GOOGLE FLOW (NANO BANANA 3 + 3 VIDEO MODELS) & MUSE COOKIE STUDIO -->
+        <section id="tab-storyboard" class="tab-panel">
+            <div class="storyboard-view">
+                <!-- CLEAN FLOW & MUSE CONTROL BAR -->
+                <div class="studio-hero-bar">
+                    <div>
+                        <h3>🎬 Xưởng Ảnh &amp; Video — Google Flow (Nano Banana 3) &amp; Muse Cookie</h3>
+                        <p>Tạo ảnh 16:9 bằng <strong>Nano Banana 3</strong>, tạo video chọn đúng 3 model trên <strong>Google Flow</strong> hoặc dùng <strong>Muse (Login Cookie)</strong> rồi ghép xuất <code>Final-Cut.mp4</code> bằng FFmpeg.</p>
+                    </div>
+                    <div class="bible-actions">
+                        <a id="btnOpenFlowBar" class="btn btn-oneclick" href="https://flow.google.com/u/5/project/a54a8096-11c9-41b7-8756-217001f1a348/chat/new" target="_blank" rel="noopener">🌊 Mở Google Flow ↗</a>
+                        <button id="btnOpenVideoSettingsBar" class="btn btn-secondary">🍪 Cài đặt Flow &amp; Muse Cookie</button>
+                        <button id="btnExtractStoryboard" class="btn btn-secondary">🔄 Tách lại Shot &amp; Ingredients</button>
+                        <a id="btnExportCsvBoard" class="btn btn-ghost" href="#" download>📊 Excel (.csv)</a>
+                        <a id="btnExportPrintBoard" class="btn btn-ghost" href="#" target="_blank">🖨️ In PDF</a>
+                    </div>
+                </div>
+
+                <!-- GOOGLE FLOW MODEL SELECTOR BAR (NANO BANANA 3 + 3 VIDEO OPTIONS) -->
+                <div class="flow-model-bar">
+                    <div class="flow-model-group">
+                        <span class="flow-model-label">🖼 TẠO ẢNH (GOOGLE FLOW):</span>
+                        <span class="flow-fixed-pill">🍌 Nano Banana 3 (16:9)</span>
+                    </div>
+                    <div class="flow-model-group">
+                        <span class="flow-model-label">🎥 TẠO VIDEO (3 OPTION):</span>
+                        <div id="flowVideoModelPills" class="flow-video-pills">
+                            <button type="button" class="flow-vpill" data-flow-video="Omni 1.2">Omni 1.2</button>
+                            <button type="button" class="flow-vpill" data-flow-video="Veo 3.1 Lite">Veo 3.1 Lite</button>
+                            <button type="button" class="flow-vpill active" data-flow-video="Veo 3.1 Lite [Lower Priority]">Veo 3.1 Lite [Lower Priority]</button>
+                        </div>
+                    </div>
+                    <div class="flow-model-group" id="museActiveBadgeWrap">
+                        <span id="museCookieStatusBadge" class="flow-muse-pill">🍪 Muse Cookie: Chưa bật</span>
+                    </div>
+                </div>
+
+                <!-- BLOCK 1: SEQUENCE TIMELINE PLAYER & FFMPEG FINAL CUT -->
+                <div class="timeline-studio-card">
+                    <div class="timeline-monitor-wrap">
+                        <div class="cinema-monitor">
+                            <video id="sequenceVideoPlayer" class="cinema-video hidden" controls playsinline></video>
+                            <div id="sequencePlaceholder" class="cinema-placeholder">
+                                <div class="cinema-play-icon">▶</div>
+                                <strong>Trình phát Nối Tiếp Timeline (Sequence Player)</strong>
+                                <span>Upload clip <code>.mp4</code> tạo từ <strong>Google Flow</strong> hoặc <strong>Muse</strong> ở các thẻ Shot bên dưới để phát nối tiếp &amp; ghép <code>Final-Cut.mp4</code>.</span>
+                            </div>
+                            <div id="sequenceHud" class="cinema-hud hidden">
+                                <span id="sequenceHudShot">SHOT #1</span>
+                                <span id="sequenceHudDesc"></span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="timeline-controls-wrap">
+                        <div class="timeline-head">
+                            <div>
+                                <strong style="font-size:14px">🎞️ Thanh Timeline Ghép Phim</strong>
+                                <span id="timelineSummaryText" class="timeline-sub">0/0 Shot đã có video</span>
+                            </div>
+                            <div class="timeline-btns">
+                                <button id="btnPlaySequence" class="btn btn-amber btn-sm">▶ Phát nối tiếp</button>
+                                <button id="btnPrevShot" class="btn btn-secondary btn-sm">⏮</button>
+                                <button id="btnNextShot" class="btn btn-secondary btn-sm">⏭</button>
+                                <button id="btnStitchFfmpeg" class="btn btn-emerald btn-sm">🎞️ Ghép Final Cut (.mp4)</button>
+                                <a id="btnDownloadFinalCut" class="btn btn-primary btn-sm hidden" href="#" download="Final-Cut.mp4">⬇ Tải Final Cut</a>
+                            </div>
+                        </div>
+                        <div id="timelineTrack" class="timeline-track"></div>
+                        <div id="ffmpegStatusLine" class="ffmpeg-status"></div>
+                    </div>
+                </div>
+
+                <!-- BLOCK 2: GOOGLE FLOW INGREDIENTS PACK (NANO BANANA 3) -->
+                <div class="ingredients-panel">
+                    <div class="ingredients-head">
+                        <div>
+                            <strong>🧩 Bộ Google Flow Ingredients — Vẽ bằng Nano Banana 3 (Giữ đồng nhất Nhân vật • Bối cảnh • Hero Prop)</strong>
+                            <span style="font-size:12px;color:var(--text-secondary);display:block">Bấm Copy để dán thẳng vào Google Flow (chọn <strong>Nano Banana 3</strong>), sau đó upload ảnh chuẩn lên để quản lý đồng bộ.</span>
+                        </div>
+                        <a id="btnOpenFlowIngredients" class="btn btn-secondary btn-sm" href="https://flow.google.com/u/5/project/a54a8096-11c9-41b7-8756-217001f1a348/chat/new" target="_blank" rel="noopener">🌊 Mở Flow Project ↗</a>
+                    </div>
+                    <div id="ingredientsGrid" class="ingredients-grid"></div>
+                </div>
+
+                <!-- BLOCK 3: 16:9 SHOT CARDS -->
+                <div class="shots-section-head">
+                    <strong>🎥 Danh sách Cú Máy (Shot Cards 16:9 — Ảnh Nano Banana 3 &amp; Video Google Flow / Muse)</strong>
+                    <span id="shotsActiveModelHint" style="font-size:12px;color:var(--text-secondary)">Ảnh: <strong>Nano Banana 3</strong> • Video đang chọn: <strong>Veo 3.1 Lite [Lower Priority]</strong></span>
+                </div>
+                <div id="storyboardGrid" class="storyboard-grid"></div>
+            </div>
+        </section>
+
+        <!-- TAB 3: STRICT ROLE SEPARATION & PROMPT EDITOR -->
+        <section id="tab-roles" class="tab-panel">
+            <div class="roles-view">
+                <div class="roles-banner">
+                    <div>
+                        <h3>🎭 Nguyên tắc Chia Role Rạch Ròi &amp; 7 System Prompt cho Google AI Studio</h3>
+                        <p>Các System Prompt này được nạp trực tiếp vào gói Copy sang <strong>aistudio.google.com/prompts/new_chat</strong> để 7 vai trò không bao giờ lấn sân nhau.</p>
+                    </div>
+                    <button id="btnResetAgents" class="btn btn-secondary">↺ Khôi phục 7 Prompt gốc</button>
+                </div>
+
+                <div class="boundary-compare-grid">
+                    <div class="boundary-card">
+                        <div class="boundary-card-title">⚖️ Phân tách 2 Agent Âm thanh (Tiền kỳ vs Hậu kỳ)</div>
+                        <div class="boundary-pair">
+                            <div>
+                                <strong style="color:#8B5CF6">Biên kịch &amp; Âm thanh (Tiền kỳ)</strong>
+                                <p>Lời bình VO (130–150 từ/phút), Sonic Motifs &amp; thẻ <code>[AMB]</code> <code>[SFX]</code> <code>[MUSIC]</code> <code>[SILENCE]</code> trên kịch bản.</p>
+                            </div>
+                            <div>
+                                <strong style="color:#EF4444">Dựng phim &amp; Âm thanh (Hậu kỳ)</strong>
+                                <p>Nhịp cắt (Pacing), <code>J-Cut / L-Cut</code>, EQ, Ducking, Stereo Panning &amp; cảnh báo lỗi khó dựng.</p>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="boundary-card">
+                        <div class="boundary-card-title">⚖️ Phân tách 2 Agent Hình ảnh (Thế giới vs Ống kính)</div>
+                        <div class="boundary-pair">
+                            <div>
+                                <strong style="color:#10B981">Bối cảnh &amp; Mỹ thuật</strong>
+                                <p>Không gian, bảng màu Hex, Hero Props &amp; phục trang (nguồn cho <em>Nano Banana 3 Ingredients</em>). Không quyết định góc máy.</p>
+                            </div>
+                            <div>
+                                <strong style="color:#06B6D4">Storyboard &amp; Quay phim (DOP)</strong>
+                                <p>Bảng Shot List 6 cột: cỡ cảnh, góc máy, ống kính, Blocking &amp; ánh sáng (nguồn cho <em>Veo 3.1 Lite / Omni 1.2</em>).</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="rolesGrid" class="roles-grid"></div>
+            </div>
+        </section>
+
+        <!-- TAB 4: PRODUCTION BIBLE -->
+        <section id="tab-bible" class="tab-panel">
+            <div class="bible-view">
+                <div class="bible-toolbar">
+                    <div>
+                        <h3>📘 Hồ sơ Sản xuất Tổng hợp (Production Bible)</h3>
+                        <p>Tổng hợp đúng <strong>phiên bản đang chốt</strong> của 7 bộ phận kèm Shot List &amp; Prompt cho Google Flow.</p>
+                    </div>
+                    <div class="bible-actions">
+                        <button id="btnCopyBible" class="btn btn-secondary">📋 Sao chép MD</button>
+                        <a id="btnDownloadBible" class="btn btn-secondary" href="#" download>⬇ Tải Markdown (.md)</a>
+                        <a id="btnExportCsvBible" class="btn btn-secondary" href="#" download>📊 Shot List (.csv)</a>
+                        <a id="btnExportPrintBible" class="btn btn-amber" href="#" target="_blank">🖨️ Bản in PDF</a>
+                    </div>
+                </div>
+                <div id="bibleContent" class="bible-content"></div>
+            </div>
+        </section>
+    </main>
+</div>
+
+<!-- MODAL: CREATE NEW MEETING ROOM (CLEAN GOOGLE AI STUDIO LAUNCH) -->
+<div id="modalNewRoom" class="modal-overlay hidden">
+    <div class="modal-card modal-lg">
+        <div class="modal-header">
+            <h3>✨ Tạo Chủ Đề Mới — Họp 7 AI trên Google AI Studio</h3>
+            <button class="modal-close" data-close-modal="modalNewRoom">✕</button>
+        </div>
+        <div class="modal-body">
+            <div class="preset-bar">
+                <span class="preset-label">Ví dụ nhanh:</span>
+                <button type="button" class="chip-btn preset-btn" data-preset="night_guard">🌃 Chú bảo vệ đêm 30 Tết (60s)</button>
+                <button type="button" class="chip-btn preset-btn" data-preset="van_con_nong">🍲 "Vẫn Còn Nóng" (60s)</button>
+                <button type="button" class="chip-btn preset-btn" data-preset="tvc_coffee">☕ TVC 30s — Cà phê sáng Sài Gòn</button>
+                <button type="button" class="chip-btn preset-btn" data-preset="last_train">🚆 Phim ngắn 3 phút — Chuyến Tàu Cuối</button>
+            </div>
+
+            <form id="formNewRoom" class="form-grid">
+                <div class="form-field full">
+                    <label for="inputRoomPremise">Chủ đề / Ý tưởng phim của bạn *</label>
+                    <textarea id="inputRoomPremise" rows="3" required
+                              placeholder="VD: Làm phim ngắn 60s về chú bảo vệ trực đêm giao thừa nhớ con gái đi học xa, ngân sách tối giản..."></textarea>
+                </div>
+
+                <div class="form-field full">
+                    <label>⚡ Phạm vi tạo Video cho nút 1-Click Tự Động 4 Pha</label>
+                    <div class="radio-group">
+                        <label class="radio-card">
+                            <input type="radio" name="oneClickVideoScope" value="TOP_2" checked>
+                            <div>
+                                <strong>⚡ 2 Shot chính (Mặc định)</strong>
+                                <span>Tự họp → Ảnh 16:9 → 2 clip mở đầu &amp; cao trào → Ghép Final-Cut.mp4.</span>
+                            </div>
+                        </label>
+                        <label class="radio-card">
+                            <input type="radio" name="oneClickVideoScope" value="ALL_SHOTS">
+                            <div>
+                                <strong>🎬 Toàn bộ Shot</strong>
+                                <span>Tự họp → Ảnh 16:9 → Video toàn bộ Shot → Ghép Final-Cut.mp4.</span>
+                            </div>
+                        </label>
+                        <label class="radio-card">
+                            <input type="radio" name="oneClickVideoScope" value="IMAGES_ONLY">
+                            <div>
+                                <strong>🖼 Chỉ Ảnh 16:9</strong>
+                                <span>Tự họp 7 AI &amp; viết prompt + dựng đủ ảnh 16:9 cho tất cả Shot.</span>
+                            </div>
+                        </label>
+                    </div>
+                </div>
+
+                <details class="details-advanced full">
+                    <summary>⚙ Tùy chọn thêm (Tên dự án, Thời lượng, Khán giả, Ngân sách, Đính kèm .txt/.md)</summary>
+                    <div class="form-grid" style="margin-top:10px">
+                        <div class="form-field full">
+                            <label for="inputRoomTitle">Tên dự án (để trống = tự đặt theo chủ đề)</label>
+                            <input id="inputRoomTitle" type="text" placeholder="Tự động đặt nếu để trống">
+                        </div>
+                        <div class="form-field">
+                            <label for="inputRoomDuration">Thời lượng mục tiêu</label>
+                            <input id="inputRoomDuration" type="text" placeholder="Để trống = Đạo diễn tự đề xuất">
+                        </div>
+                        <div class="form-field">
+                            <label for="inputRoomAudience">Khán giả mục tiêu</label>
+                            <input id="inputRoomAudience" type="text" placeholder="Để trống = Đạo diễn tự xác định">
+                        </div>
+                        <div class="form-field full">
+                            <label for="inputRoomScale">Quy mô / Ngân sách sản xuất</label>
+                            <input id="inputRoomScale" type="text" placeholder="Để trống = Tinh gọn, khả thi cao">
+                        </div>
+                        <div class="form-field full">
+                            <label for="inputRefFile">Đính kèm tài liệu / kịch bản thô (.txt, .md — tùy chọn)</label>
+                            <input id="inputRefFile" type="file" accept=".txt,.md,text/plain,text/markdown">
+                            <span id="refFileStatus" style="font-size:11.5px;color:var(--emerald)"></span>
+                        </div>
+                    </div>
+                </details>
+
+                <div class="modal-footer full">
+                    <button type="button" class="btn btn-ghost" data-close-modal="modalNewRoom">Hủy</button>
+                    <button type="submit" class="btn btn-secondary">🌐 Tạo phòng (Họp Google AI Studio)</button>
+                    <button type="button" id="btnNewRoomOneClick" class="btn btn-oneclick">⚡ 1-Click Tự Động (Họp + Ảnh + Video + Ghép Phim)</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL: GOOGLE FLOW & MUSE LOGIN COOKIE SETTINGS (ONLY THESE 2 — ZERO OTHER APIs) -->
+<div id="modalVideoSettings" class="modal-overlay hidden">
+    <div class="modal-card modal-lg">
+        <div class="modal-header">
+            <h3>⚙ Cài đặt Google Flow (Nano Banana 3 &amp; Video) &amp; Muse (Login Cookie)</h3>
+            <button class="modal-close" data-close-modal="modalVideoSettings">✕</button>
+        </div>
+        <div class="modal-body">
+            <form id="formVideoSettings" class="form-grid">
+                <div class="form-field full">
+                    <label>Chọn nền tảng tạo Ảnh / Video</label>
+                    <div class="check-row">
+                        <label class="radio-card">
+                            <input type="radio" name="videoProvider" value="GOOGLE_FLOW" checked>
+                            <div>
+                                <strong>🌊 Google Flow (Khuyên dùng)</strong>
+                                <span>Tạo ảnh <strong>Nano Banana 3</strong> + tạo video 3 model (<strong>Omni 1.2</strong> / <strong>Veo 3.1 Lite</strong> / <strong>Veo 3.1 Lite [Lower Priority]</strong>).</span>
+                            </div>
+                        </label>
+                        <label class="radio-card">
+                            <input type="radio" name="videoProvider" value="MUSE_COOKIE">
+                            <div>
+                                <strong>🍪 Muse (Login Cookie)</strong>
+                                <span>Đăng nhập Muse bằng chuỗi Cookie phiên làm việc của bạn (không dùng API key bên thứ ba).</span>
+                            </div>
+                        </label>
+                    </div>
+                </div>
+
+                <!-- GOOGLE FLOW SETTINGS -->
+                <div class="form-field full">
+                    <label for="inputFlowProjectUrl">Link dự án Google Flow của bạn</label>
+                    <input id="inputFlowProjectUrl" type="text"
+                           placeholder="https://flow.google.com/u/5/project/a54a8096-11c9-41b7-8756-217001f1a348/chat/new">
+                </div>
+
+                <div class="form-field">
+                    <label>Model tạo ảnh Google Flow</label>
+                    <input type="text" value="Nano Banana 3" readonly style="opacity:0.85;font-weight:700;color:var(--amber-text)">
+                </div>
+
+                <div class="form-field">
+                    <label for="inputFlowVideoModel">Model tạo video Google Flow (3 tùy chọn)</label>
+                    <select id="inputFlowVideoModel" class="form-select">
+                        <option value="Omni 1.2">Omni 1.2</option>
+                        <option value="Veo 3.1 Lite">Veo 3.1 Lite</option>
+                        <option value="Veo 3.1 Lite [Lower Priority]" selected>Veo 3.1 Lite [Lower Priority] (Mặc định)</option>
+                    </select>
+                </div>
+
+                <!-- MUSE LOGIN COOKIE SETTINGS -->
+                <div id="museCookieFields" class="form-grid full hidden">
+                    <div class="form-field full">
+                        <label for="inputMuseCookie">Muse Login Cookie <span id="savedMuseCookieHint" class="field-hint"></span></label>
+                        <textarea id="inputMuseCookie" rows="3" class="mono-textarea"
+                                  placeholder="Dán chuỗi Cookie đăng nhập Muse của bạn (để trống nếu giữ nguyên Cookie đã lưu)..."></textarea>
+                    </div>
+                    <div class="form-field full">
+                        <label for="inputMuseEndpointUrl">Muse Endpoint URL (tùy chọn — gửi POST JSON kèm header Cookie)</label>
+                        <input id="inputMuseEndpointUrl" type="text" placeholder="Để trống nếu bạn thao tác qua Web Muse rồi upload .mp4">
+                    </div>
+                    <div class="form-field">
+                        <label for="inputMuseWebUrl">Link mở Web Muse</label>
+                        <input id="inputMuseWebUrl" type="text" placeholder="https://muse.ai">
+                    </div>
+                    <div class="form-field">
+                        <label for="inputPromptField">Tên trường Prompt (JSON)</label>
+                        <input id="inputPromptField" type="text" placeholder="prompt">
+                    </div>
+                </div>
+
+                <div class="form-field">
+                    <label for="inputAspectRatio">Tỷ lệ khung hình</label>
+                    <input id="inputAspectRatio" type="text" value="16:9">
+                </div>
+                <div class="form-field">
+                    <label for="inputDefaultDuration">Thời lượng clip mặc định (giây)</label>
+                    <input id="inputDefaultDuration" type="number" min="3" max="15" value="8">
+                </div>
+
+                <div id="videoTestResultBox" class="test-result hidden full"></div>
+
+                <div class="modal-footer full">
+                    <button type="button" id="btnTestVideoConfig" class="btn btn-secondary">⚡ Kiểm tra cấu hình</button>
+                    <div style="flex:1"></div>
+                    <button type="button" class="btn btn-ghost" data-close-modal="modalVideoSettings">Đóng</button>
+                    <button type="submit" class="btn btn-amber">💾 Lưu cấu hình Flow / Muse</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL: HOST DIRECT EDIT DELIVERABLE -->
+<div id="modalHostEdit" class="modal-overlay hidden">
+    <div class="modal-card modal-lg">
+        <div class="modal-header">
+            <h3 id="hostEditTitle">✏ Chủ tọa chỉnh sửa trực tiếp bản bàn giao</h3>
+            <button class="modal-close" data-close-modal="modalHostEdit">✕</button>
+        </div>
+        <div class="modal-body">
+            <form id="formHostEdit" class="form-grid">
+                <input type="hidden" id="hostEditKey">
+                <div class="form-field full">
+                    <label for="hostEditNote">Ghi chú phiên bản (tùy chọn)</label>
+                    <input id="hostEditNote" type="text" placeholder="VD: Rút gọn thoại cảnh 1, tăng tương phản màu ấm">
+                </div>
+                <div class="form-field full">
+                    <label for="hostEditContent">Nội dung bản bàn giao (Markdown)</label>
+                    <textarea id="hostEditContent" rows="13" class="mono-textarea" required></textarea>
+                </div>
+                <div class="edit-warning-note full">
+                    ℹ️ Khi lưu bản chỉnh sửa này, các chặng phía sau đã hoàn thành sẽ tự gắn nhãn <strong>⚠ Đồng bộ (`STALE`)</strong> để bạn cập nhật lại trên Google AI Studio.
+                </div>
+                <div class="modal-footer full">
+                    <button type="button" class="btn btn-ghost" data-close-modal="modalHostEdit">Hủy</button>
+                    <button type="submit" class="btn btn-amber">💾 Lưu thành phiên bản mới &amp; Chốt</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL: EDIT AGENT PROMPT -->
+<div id="modalEditAgent" class="modal-overlay hidden">
+    <div class="modal-card modal-lg">
+        <div class="modal-header">
+            <h3 id="editAgentModalTitle">Chỉnh sửa Prompt Vai trò</h3>
+            <button class="modal-close" data-close-modal="modalEditAgent">✕</button>
+        </div>
+        <div class="modal-body">
+            <form id="formEditAgent" class="form-grid">
+                <input type="hidden" id="editAgentId">
+                <div class="form-field full">
+                    <label for="editAgentName">Tên hiển thị vai trò</label>
+                    <input id="editAgentName" type="text" required>
+                </div>
+                <div class="form-field full">
+                    <label for="editAgentSummary">Mô tả ngắn nhiệm vụ</label>
+                    <input id="editAgentSummary" type="text">
+                </div>
+                <div class="form-field full">
+                    <label for="editAgentPrompt">System Prompt chuẩn của vai trò (Markdown)</label>
+                    <textarea id="editAgentPrompt" rows="12" class="mono-textarea" required></textarea>
+                </div>
+                <div class="modal-footer full">
+                    <button type="button" class="btn btn-ghost" data-close-modal="modalEditAgent">Hủy</button>
+                    <button type="submit" class="btn btn-primary">Lưu Prompt Vai trò</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL: STAGE ACTIONS (GOOGLE AI STUDIO ONLY) -->
+<div id="modalRerunStage" class="modal-overlay hidden">
+    <div class="modal-card">
+        <div class="modal-header">
+            <h3 id="rerunStageTitle">Thao tác chặng họp trên Google AI Studio</h3>
+            <button class="modal-close" data-close-modal="modalRerunStage">✕</button>
+        </div>
+        <div class="modal-body">
+            <form id="formRerunStage" class="form-grid">
+                <input type="hidden" id="rerunStageKey">
+                <div class="form-field full">
+                    <label for="rerunStageNote">Chỉ đạo bổ sung cho chặng này (tùy chọn)</label>
+                    <textarea id="rerunStageNote" rows="3" placeholder="VD: Rút gọn thoại còn 3 câu ngắn, tăng tương phản ánh sáng ấm..."></textarea>
+                </div>
+                <div class="modal-footer full">
+                    <button type="button" class="btn btn-ghost" data-close-modal="modalRerunStage">Đóng</button>
+                    <button type="button" id="btnDebateFromStageModal" class="btn btn-secondary">⚔ Nạp Phản biện sang AI Studio</button>
+                    <button type="submit" id="btnLoadStageToAiStudio" class="btn btn-amber">🌐 Nạp chặng vào AI Studio Cockpit</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<div id="toastContainer" class="toast-container"></div>
+
+<script src="/js/markdown.js"></script>
+<script src="/js/app.js"></script>
+</body>
+</html>

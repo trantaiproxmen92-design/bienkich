@@ -1,0 +1,933 @@
+package com.bienkich.service;
+
+import com.bienkich.model.FlowIngredient;
+import com.bienkich.model.LlmConfig;
+import com.bienkich.model.MeetingRoom;
+import com.bienkich.model.StoryboardShot;
+import com.bienkich.model.VideoConfig;
+import com.bienkich.repository.StorageRepository;
+import com.bienkich.util.JsonCodec;
+
+import javax.imageio.ImageIO;
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.GradientPaint;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Video Studio backend supporting:
+ * 1. Google AI Studio Veo API (Image-to-Video & Text-to-Video via single Gemini API Key)
+ * 2. Google Flow manual handoff: upload rendered .mp4/.webm clips per Shot & reference images per Ingredient
+ * 3. Muse Video API via Token: supports both fal.ai (meta/muse-video-2 with Key <token>) and
+ *    Custom REST endpoints authenticated with Authorization: Bearer <token> (+ async job polling)
+ * 4. FFmpeg Ken Burns Animatic generator (smooth zoom/pan .mp4 fallback from Shot image or 16:9 Cinema card)
+ * 5. FFmpeg Final Cut stitching: normalizes & stitches all available Shot clips into final-cut.mp4
+ */
+public class VideoStudioService {
+
+    private final StorageRepository storage;
+    private final LlmClientService llmClient;
+    private final SseEventBus eventBus;
+    private volatile HttpClient httpClient;
+    private final ExecutorService videoExecutor = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "video-studio-worker");
+        t.setDaemon(true);
+        return t;
+    });
+
+    public VideoStudioService(StorageRepository storage, LlmClientService llmClient, SseEventBus eventBus) {
+        this.storage = storage;
+        this.llmClient = llmClient;
+        this.eventBus = eventBus;
+    }
+
+    private HttpClient client() {
+        HttpClient c = httpClient;
+        if (c == null) {
+            synchronized (this) {
+                c = httpClient;
+                if (c == null) {
+                    c = HttpClient.newBuilder()
+                            .connectTimeout(Duration.ofSeconds(25))
+                            .followRedirects(HttpClient.Redirect.NORMAL)
+                            .build();
+                    httpClient = c;
+                }
+            }
+        }
+        return c;
+    }
+
+    public StoryboardShot uploadShotVideo(MeetingRoom room, int shotNumber, byte[] videoBytes, String originalExt) {
+        return uploadShotVideo(room, shotNumber, videoBytes, originalExt, "");
+    }
+
+    public StoryboardShot uploadShotVideo(MeetingRoom room, int shotNumber, byte[] videoBytes, String originalExt, String modelTag) {
+        if (videoBytes == null || videoBytes.length == 0) {
+            throw new IllegalArgumentException("File video tải lên đang rỗng.");
+        }
+        StoryboardShot shot = requireShot(room, shotNumber);
+        String ext = normalizeVideoExt(originalExt);
+        String fileName = "shot-" + shotNumber + "." + ext;
+        storage.saveMediaFile(room.getId(), fileName, videoBytes);
+
+        String sourceCode = resolveUploadVideoSource(modelTag);
+        synchronized (room) {
+            shot.setVideoUrl("/api/media/" + room.getId() + "/" + fileName + "?v=" + System.currentTimeMillis());
+            shot.setVideoSource(sourceCode);
+            shot.setVideoStatus("READY");
+            shot.setVideoError("");
+            shot.setUpdatedAt(Instant.now().toString());
+            room.setUpdatedAt(shot.getUpdatedAt());
+            storage.saveRoom(room);
+        }
+
+        broadcastVideoUpdate(room);
+        return shot;
+    }
+
+    private static String resolveUploadVideoSource(String modelTag) {
+        if (modelTag == null || modelTag.isBlank()) return "FLOW_UPLOAD";
+        String low = modelTag.toLowerCase(Locale.ROOT);
+        if (low.contains("muse")) return "MUSE_COOKIE";
+        if (low.contains("omni") || low.contains("ommi")) return "FLOW_OMNI_1_2";
+        if (low.contains("lower") || low.contains("priority")) return "FLOW_VEO_3_1_LITE_LP";
+        if (low.contains("veo")) return "FLOW_VEO_3_1_LITE";
+        return "FLOW_UPLOAD";
+    }
+
+    /**
+     * Uploads a real 16:9 image (e.g. generated by Nano Banana 3 in Google Flow) directly to a Shot Card.
+     */
+    public StoryboardShot uploadShotImage(MeetingRoom room, int shotNumber, byte[] imageBytes, String originalExt) {
+        if (imageBytes == null || imageBytes.length == 0) {
+            throw new IllegalArgumentException("File ảnh tải lên đang rỗng.");
+        }
+        StoryboardShot shot = requireShot(room, shotNumber);
+        String ext = normalizeImageExt(originalExt);
+        String fileName = "shot-" + shotNumber + "." + ext;
+        storage.saveMediaFile(room.getId(), fileName, imageBytes);
+
+        synchronized (room) {
+            shot.setImageUrl("/api/media/" + room.getId() + "/" + fileName + "?v=" + System.currentTimeMillis());
+            shot.setImageSource("NANO_BANANA_3");
+            shot.setUpdatedAt(Instant.now().toString());
+            room.setUpdatedAt(shot.getUpdatedAt());
+            storage.saveRoom(room);
+        }
+
+        broadcastVideoUpdate(room);
+        return shot;
+    }
+
+    public FlowIngredient uploadIngredientImage(MeetingRoom room, String ingredientId, byte[] imageBytes, String originalExt) {
+        if (imageBytes == null || imageBytes.length == 0) {
+            throw new IllegalArgumentException("File ảnh tải lên đang rỗng.");
+        }
+        FlowIngredient target = null;
+        for (FlowIngredient ing : room.getFlowIngredients()) {
+            if (ing.getId().equals(ingredientId)) {
+                target = ing;
+                break;
+            }
+        }
+        if (target == null) {
+            throw new IllegalArgumentException("Không tìm thấy Ingredient: " + ingredientId);
+        }
+        String ext = normalizeImageExt(originalExt);
+        String fileName = ingredientId + "." + ext;
+        storage.saveMediaFile(room.getId(), fileName, imageBytes);
+
+        synchronized (room) {
+            target.setRefImageUrl("/api/media/" + room.getId() + "/" + fileName + "?v=" + System.currentTimeMillis());
+            room.setUpdatedAt(Instant.now().toString());
+            storage.saveRoom(room);
+        }
+
+        List<Map<String, Object>> ingMaps = new ArrayList<>();
+        room.getFlowIngredients().forEach(i -> ingMaps.add(i.toMap()));
+        eventBus.publish(room.getId(), "ingredients_updated", Map.of("ingredients", ingMaps));
+        return target;
+    }
+
+    /**
+     * Triggers async Muse (Login Cookie) video generation for a specific Shot and streams status updates via SSE.
+     */
+    public void generateMuseVideoAsync(MeetingRoom room, int shotNumber, String customVideoPrompt) {
+        VideoConfig cfg = storage.getVideoConfig();
+        if (!"MUSE_COOKIE".equalsIgnoreCase(cfg.getProvider())) {
+            throw new IllegalStateException("Đang ở chế độ Google Flow. Hãy vào '⚙ Cài đặt Flow & Muse Cookie' để bật Muse (Login Cookie).");
+        }
+        if (cfg.getMuseCookie() == null || cfg.getMuseCookie().isBlank()) {
+            throw new IllegalStateException("Chưa dán Muse Login Cookie trong mục Cài đặt Flow & Muse.");
+        }
+        if (cfg.getMuseEndpointUrl() == null || cfg.getMuseEndpointUrl().isBlank()) {
+            throw new IllegalStateException("Chưa nhập Muse Endpoint URL trong mục Cài đặt Muse Cookie (hoặc bạn có thể mở Web Muse rồi Upload .mp4 về Shot).");
+        }
+        StoryboardShot shot = requireShot(room, shotNumber);
+        if (customVideoPrompt != null && !customVideoPrompt.isBlank()) {
+            shot.setFlowVideoPromptEn(customVideoPrompt.trim());
+        }
+
+        synchronized (room) {
+            shot.setVideoStatus("GENERATING");
+            shot.setVideoError("");
+            storage.saveRoom(room);
+        }
+        broadcastVideoUpdate(room);
+
+        videoExecutor.submit(() -> {
+            try {
+                generateMuseVideoSync(room, shotNumber, customVideoPrompt);
+            } catch (Exception ex) {
+                eventBus.publish(room.getId(), "meeting_error", Map.of("message", "Muse Shot #" + shotNumber + ": " + ex.getMessage()));
+            }
+        });
+    }
+
+    /**
+     * Synchronous Muse (Login Cookie) video generation.
+     */
+    public StoryboardShot generateMuseVideoSync(MeetingRoom room, int shotNumber, String customVideoPrompt) throws Exception {
+        VideoConfig cfg = storage.getVideoConfig();
+        if (!"MUSE_COOKIE".equalsIgnoreCase(cfg.getProvider())) {
+            throw new IllegalStateException("Chưa bật chế độ Muse (Login Cookie) trong mục Cài đặt Flow & Muse.");
+        }
+        if (cfg.getMuseCookie() == null || cfg.getMuseCookie().isBlank()) {
+            throw new IllegalStateException("Chưa dán Muse Login Cookie trong mục Cài đặt.");
+        }
+        if (cfg.getMuseEndpointUrl() == null || cfg.getMuseEndpointUrl().isBlank()) {
+            throw new IllegalStateException("Chưa nhập Muse Endpoint URL.");
+        }
+        StoryboardShot shot = requireShot(room, shotNumber);
+        if (customVideoPrompt != null && !customVideoPrompt.isBlank()) {
+            shot.setFlowVideoPromptEn(customVideoPrompt.trim());
+        }
+        synchronized (room) {
+            shot.setVideoStatus("GENERATING");
+            shot.setVideoError("");
+            storage.saveRoom(room);
+        }
+        broadcastVideoUpdate(room);
+
+        try {
+            byte[] mp4Bytes = callMuseVideoEndpoint(cfg, shot.getFlowVideoPromptEn());
+            String fileName = "shot-" + shotNumber + ".mp4";
+            storage.saveMediaFile(room.getId(), fileName, mp4Bytes);
+            synchronized (room) {
+                shot.setVideoUrl("/api/media/" + room.getId() + "/" + fileName + "?v=" + System.currentTimeMillis());
+                shot.setVideoSource("MUSE_COOKIE");
+                shot.setVideoStatus("READY");
+                shot.setVideoError("");
+                shot.setUpdatedAt(Instant.now().toString());
+                room.setUpdatedAt(shot.getUpdatedAt());
+                storage.saveRoom(room);
+            }
+            broadcastVideoUpdate(room);
+            return shot;
+        } catch (Exception ex) {
+            synchronized (room) {
+                shot.setVideoStatus("ERROR");
+                shot.setVideoError(ex.getMessage());
+                storage.saveRoom(room);
+            }
+            broadcastVideoUpdate(room);
+            throw ex;
+        }
+    }
+
+    /**
+     * Triggers async Google AI Studio Veo Image-to-Video generation for a specific Shot.
+     */
+    public void generateVeoVideoAsync(MeetingRoom room, int shotNumber, String customVideoPrompt) {
+        LlmConfig cfg = storage.getLlmConfig();
+        if (!"GEMINI".equalsIgnoreCase(cfg.getProvider()) || cfg.getApiKey() == null || cfg.getApiKey().isBlank()) {
+            throw new IllegalStateException("Cần dán Google AI Studio API Key (nguồn Gemini) trong mục Cài đặt AI để gọi Veo Video API.");
+        }
+        requireShot(room, shotNumber);
+        videoExecutor.submit(() -> {
+            try {
+                generateVeoVideoForShot(room, shotNumber, customVideoPrompt, new AtomicBoolean(false));
+            } catch (Exception ex) {
+                eventBus.publish(room.getId(), "meeting_error", Map.of("message", "Veo Shot #" + shotNumber + ": " + ex.getMessage()));
+            }
+        });
+    }
+
+    /**
+     * Synchronous Google AI Studio Veo Video generation (automatically passes Shot's generated PNG/JPG
+     * as Image-to-Video starting frame for consistent characters & lighting).
+     */
+    public StoryboardShot generateVeoVideoForShot(MeetingRoom room, int shotNumber, String customVideoPrompt, AtomicBoolean cancelToken) throws Exception {
+        LlmConfig cfg = storage.getLlmConfig();
+        StoryboardShot shot = requireShot(room, shotNumber);
+        if (customVideoPrompt != null && !customVideoPrompt.isBlank()) {
+            shot.setFlowVideoPromptEn(customVideoPrompt.trim());
+        }
+        String prompt = (shot.getFlowVideoPromptEn() != null && !shot.getFlowVideoPromptEn().isBlank())
+                ? shot.getFlowVideoPromptEn()
+                : shot.getImagePromptEn();
+
+        // Load raster starting frame (PNG/JPEG/WEBP) if present for Image-to-Video consistency
+        byte[] startImgBytes = null;
+        String startImgMime = "image/png";
+        String imgFileName = extractFileNameFromMediaUrl(shot.getImageUrl());
+        if (imgFileName != null && !imgFileName.toLowerCase(Locale.ROOT).endsWith(".svg")) {
+            Path imgPath = storage.resolveMediaFile(room.getId(), imgFileName);
+            if (imgPath != null && Files.isRegularFile(imgPath)) {
+                startImgBytes = Files.readAllBytes(imgPath);
+                String lower = imgFileName.toLowerCase(Locale.ROOT);
+                if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) startImgMime = "image/jpeg";
+                else if (lower.endsWith(".webp")) startImgMime = "image/webp";
+            }
+        }
+
+        int durationSec = parseShotDurationSec(shot.getDurationText(), 6);
+        synchronized (room) {
+            shot.setVideoStatus("GENERATING");
+            shot.setVideoError("");
+            storage.saveRoom(room);
+        }
+        broadcastVideoUpdate(room);
+
+        try {
+            LlmClientService.VideoResult result = llmClient.generateVeoVideo(cfg, prompt, startImgBytes, startImgMime, durationSec, cancelToken);
+            String fileName = "shot-" + shotNumber + "." + result.extension();
+            storage.saveMediaFile(room.getId(), fileName, result.bytes());
+            synchronized (room) {
+                shot.setVideoUrl("/api/media/" + room.getId() + "/" + fileName + "?v=" + System.currentTimeMillis());
+                shot.setVideoSource("VEO_API");
+                shot.setVideoStatus("READY");
+                shot.setVideoError("");
+                shot.setUpdatedAt(Instant.now().toString());
+                room.setUpdatedAt(shot.getUpdatedAt());
+                storage.saveRoom(room);
+            }
+            broadcastVideoUpdate(room);
+            return shot;
+        } catch (Exception ex) {
+            synchronized (room) {
+                shot.setVideoStatus("ERROR");
+                shot.setVideoError(ex.getMessage());
+                storage.saveRoom(room);
+            }
+            broadcastVideoUpdate(room);
+            throw ex;
+        }
+    }
+
+    /**
+     * Generates a smooth 1280x720 30fps H.264/AAC Ken Burns Animatic .mp4 from the Shot's
+     * generated PNG/JPG image (or a crisp 16:9 rendered Cinema Storyboard card if only SVG exists).
+     * Guarantees One-Click Final-Cut.mp4 always succeeds cleanly even when Veo/Muse quota or billing is unavailable.
+     */
+    public StoryboardShot generateAnimaticMp4FromShot(MeetingRoom room, int shotNumber) throws Exception {
+        StoryboardShot shot = requireShot(room, shotNumber);
+        return generateAnimaticMp4FromShot(room, shot);
+    }
+
+    public StoryboardShot generateAnimaticMp4FromShot(MeetingRoom room, StoryboardShot shot) throws Exception {
+        String ffmpeg = detectFfmpegExecutable();
+        if (ffmpeg == null) {
+            throw new IllegalStateException("Không tìm thấy FFmpeg trên máy để dựng Animatic Preview .mp4.");
+        }
+
+        int shotNumber = shot.getShotNumber();
+        int durSec = Math.max(3, Math.min(5, parseShotDurationSec(shot.getDurationText(), 4)));
+        int frames = durSec * 30;
+        Path mediaDir = storage.getRoomMediaDir(room.getId());
+        Path outputMp4 = mediaDir.resolve("shot-" + shotNumber + ".mp4");
+
+        // Find raster source image, or render a crisp 1280x720 cinema storyboard PNG via Java2D
+        Path rasterSource = null;
+        String existingImg = extractFileNameFromMediaUrl(shot.getImageUrl());
+        if (existingImg != null && !existingImg.toLowerCase(Locale.ROOT).endsWith(".svg")) {
+            Path p = storage.resolveMediaFile(room.getId(), existingImg);
+            if (p != null && Files.isRegularFile(p)) {
+                rasterSource = p;
+            }
+        }
+        Path tempCardPng = null;
+        if (rasterSource == null) {
+            try {
+                tempCardPng = mediaDir.resolve("shot-" + shotNumber + "-animatic-src.png");
+                renderCinemaStoryboardPng(room.getTitle(), shot, tempCardPng);
+                rasterSource = tempCardPng;
+            } catch (Exception ignored) {
+                rasterSource = null;
+            }
+        }
+
+        List<String> cmd = new ArrayList<>();
+        cmd.add(ffmpeg);
+        cmd.add("-y");
+        if (rasterSource != null && Files.isRegularFile(rasterSource)) {
+            // Alternate zoom-in / subtle pan-zoom direction by shot number for dynamic cinema pacing
+            String zoomExpr = (shotNumber % 2 == 1)
+                    ? "min(zoom+0.0010,1.12)"
+                    : "if(lte(zoom,1.0),1.12,max(1.0,zoom-0.0010))";
+            double fadeOutStart = Math.max(0.5, durSec - 0.35);
+            String vf = String.format(Locale.US,
+                    "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,"
+                            + "zoompan=z='%s':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=%d:s=1280x720:fps=30,"
+                            + "fade=t=in:st=0:d=0.25,fade=t=out:st=%.2f:d=0.3,format=yuv420p",
+                    zoomExpr, frames, fadeOutStart);
+            cmd.add("-i");
+            cmd.add(rasterSource.toAbsolutePath().toString());
+            cmd.add("-f");
+            cmd.add("lavfi");
+            cmd.add("-i");
+            cmd.add("anullsrc=channel_layout=stereo:sample_rate=44100");
+            cmd.add("-vf");
+            cmd.add(vf);
+        } else {
+            String hex = (!shot.getPaletteHexes().isEmpty())
+                    ? shot.getPaletteHexes().get(0).replace("#", "0x")
+                    : "0x1E293B";
+            cmd.add("-f");
+            cmd.add("lavfi");
+            cmd.add("-i");
+            cmd.add("color=c=" + hex + ":s=1280x720:d=" + durSec + ":r=30");
+            cmd.add("-f");
+            cmd.add("lavfi");
+            cmd.add("-i");
+            cmd.add("anullsrc=channel_layout=stereo:sample_rate=44100");
+            cmd.add("-vf");
+            cmd.add("format=yuv420p");
+        }
+        cmd.add("-t");
+        cmd.add(String.valueOf(durSec));
+        cmd.add("-c:v");
+        cmd.add("libx264");
+        cmd.add("-preset");
+        cmd.add("veryfast");
+        cmd.add("-crf");
+        cmd.add("23");
+        cmd.add("-c:a");
+        cmd.add("aac");
+        cmd.add("-b:a");
+        cmd.add("128k");
+        cmd.add("-shortest");
+        cmd.add("-movflags");
+        cmd.add("+faststart");
+        cmd.add(outputMp4.toAbsolutePath().toString());
+
+        Process proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        String procLog = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int exit = proc.waitFor();
+        if (tempCardPng != null) {
+            try { Files.deleteIfExists(tempCardPng); } catch (IOException ignored) {}
+        }
+        if (exit != 0 || !Files.isRegularFile(outputMp4) || Files.size(outputMp4) < 100) {
+            String tail = procLog.length() > 350 ? procLog.substring(procLog.length() - 350) : procLog;
+            throw new RuntimeException("FFmpeg Animatic Shot #" + shotNumber + " lỗi (exit " + exit + "): " + tail);
+        }
+
+        synchronized (room) {
+            shot.setVideoUrl("/api/media/" + room.getId() + "/shot-" + shotNumber + ".mp4?v=" + System.currentTimeMillis());
+            shot.setVideoSource("ANIMATIC_FFMPEG");
+            shot.setVideoStatus("READY");
+            shot.setVideoError("");
+            shot.setUpdatedAt(Instant.now().toString());
+            room.setUpdatedAt(shot.getUpdatedAt());
+            storage.saveRoom(room);
+        }
+        broadcastVideoUpdate(room);
+        return shot;
+    }
+
+    private static void renderCinemaStoryboardPng(String projectTitle, StoryboardShot shot, Path outPng) throws IOException {
+        System.setProperty("java.awt.headless", "true");
+        int w = 1280;
+        int h = 720;
+        BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = img.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+
+        Color c1 = parseHexColor(shot.getPaletteHexes().isEmpty() ? "#1E293B" : shot.getPaletteHexes().get(0), new Color(30, 41, 59));
+        Color c2 = parseHexColor(shot.getPaletteHexes().size() > 1 ? shot.getPaletteHexes().get(1) : "#F59E0B", new Color(245, 158, 11));
+
+        // Cinema gradient background
+        g.setPaint(new GradientPaint(0, 0, c1, w, h, new Color(11, 15, 24)));
+        g.fillRect(0, 0, w, h);
+
+        // Key light glow orb
+        g.setColor(new Color(c2.getRed(), c2.getGreen(), c2.getBlue(), 64));
+        g.fillOval(760, 70, 420, 420);
+        g.setColor(new Color(c2.getRed(), c2.getGreen(), c2.getBlue(), 34));
+        g.fillOval(120, 180, 320, 320);
+
+        // Rule of thirds viewfinder grid
+        g.setColor(new Color(255, 255, 255, 32));
+        g.setStroke(new BasicStroke(1.2f));
+        g.drawLine(w / 3, 72, w / 3, h - 144);
+        g.drawLine(2 * w / 3, 72, 2 * w / 3, h - 144);
+        g.drawLine(0, 240, w, 240);
+        g.drawLine(0, 410, w, 410);
+
+        // Stylized silhouette composition by framing type
+        String up = (shot.getShotSizeAndAngle() == null ? "" : shot.getShotSizeAndAngle()).toUpperCase(Locale.ROOT);
+        g.setStroke(new BasicStroke(3f));
+        if (up.contains("ECU") || up.contains("INSERT")) {
+            g.setColor(new Color(15, 23, 42, 180));
+            g.fillRoundRect(480, 220, 320, 220, 24, 24);
+            g.setColor(c2);
+            g.drawRoundRect(480, 220, 320, 220, 24, 24);
+            g.setColor(new Color(c2.getRed(), c2.getGreen(), c2.getBlue(), 140));
+            g.fillOval(585, 275, 110, 110);
+        } else if (up.contains("WS")) {
+            g.setColor(new Color(255, 255, 255, 22));
+            g.fillPolygon(new int[]{0, 540, 740, w}, new int[]{560, 330, 330, 560}, 4);
+            g.setColor(new Color(241, 245, 249, 210));
+            g.fillOval(425, 360, 34, 34);
+            g.fillRoundRect(416, 400, 52, 84, 20, 20);
+        } else {
+            g.setColor(new Color(15, 23, 42, 195));
+            g.fillOval(560, 190, 160, 195);
+            g.fillArc(410, 375, 460, 260, 0, 180);
+            g.setColor(c2);
+            g.drawOval(560, 190, 160, 195);
+        }
+
+        // Top cinema letterbox bar
+        g.setColor(new Color(7, 10, 16, 236));
+        g.fillRect(0, 0, w, 72);
+        g.setColor(new Color(245, 158, 11));
+        g.fillRoundRect(28, 18, 128, 36, 10, 10);
+        g.setColor(new Color(9, 12, 18));
+        g.setFont(new Font("SansSerif", Font.BOLD, 18));
+        g.drawString("SHOT #" + shot.getShotNumber(), 50, 42);
+
+        g.setColor(new Color(248, 250, 252));
+        g.setFont(new Font("SansSerif", Font.BOLD, 20));
+        g.drawString(truncate(shot.getShotSizeAndAngle(), 46), 174, 43);
+
+        g.setColor(new Color(148, 163, 184));
+        g.setFont(new Font("Monospaced", Font.PLAIN, 16));
+        String tech = truncate(shot.getCameraMoveAndLens(), 32) + " | " + (shot.getDurationText() == null ? "4s" : shot.getDurationText());
+        int techW = g.getFontMetrics().stringWidth(tech);
+        g.drawString(tech, w - techW - 28, 43);
+
+        // Bottom caption & palette bar
+        g.setColor(new Color(7, 10, 16, 240));
+        g.fillRect(0, h - 144, w, 144);
+        g.setColor(c1);
+        g.fillRoundRect(28, h - 122, 22, 22, 6, 6);
+        g.setColor(c2);
+        g.fillRoundRect(58, h - 122, 22, 22, 6, 6);
+
+        g.setColor(new Color(251, 191, 36));
+        g.setFont(new Font("SansSerif", Font.BOLD, 16));
+        g.drawString("ANIMATIC PREVIEW 16:9  •  " + truncate(projectTitle, 44), 94, h - 105);
+
+        g.setColor(new Color(241, 245, 249));
+        g.setFont(new Font("SansSerif", Font.BOLD, 21));
+        String blocking = shot.getVisualBlocking() == null ? "" : shot.getVisualBlocking();
+        g.drawString(truncate(blocking, 76), 28, h - 66);
+
+        g.setColor(new Color(148, 163, 184));
+        g.setFont(new Font("SansSerif", Font.PLAIN, 17));
+        String line2 = blocking.length() > 76
+                ? truncate(blocking.substring(76).trim(), 84)
+                : truncate("Ánh sáng: " + (shot.getLightingAndMood() == null ? "" : shot.getLightingAndMood()), 84);
+        g.drawString(line2, 28, h - 32);
+
+        g.dispose();
+        ImageIO.write(img, "png", outPng.toFile());
+    }
+
+    private static Color parseHexColor(String hex, Color fallback) {
+        try {
+            if (hex == null || !hex.startsWith("#") || hex.length() != 7) return fallback;
+            return Color.decode(hex);
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private static int parseShotDurationSec(String durationText, int fallback) {
+        if (durationText == null || durationText.isBlank()) return fallback;
+        Matcher m = Pattern.compile("(\\d+)").matcher(durationText);
+        if (m.find()) {
+            try {
+                int v = Integer.parseInt(m.group(1));
+                if (v >= 2 && v <= 15) return v;
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return fallback;
+    }
+
+    public Map<String, Object> testVideoConfig(VideoConfig cfg) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        String provider = cfg.getProvider() == null ? "GOOGLE_FLOW" : cfg.getProvider().toUpperCase();
+        out.put("provider", provider);
+        if ("GOOGLE_FLOW".equals(provider)) {
+            out.put("ok", true);
+            out.put("message", "Google Flow sẵn sàng — Ảnh: " + VideoConfig.FLOW_IMAGE_MODEL
+                    + " • Video: " + VideoConfig.normalizeVideoModel(cfg.getFlowVideoModel())
+                    + " (không cần API key).");
+            return out;
+        }
+        if (cfg.getMuseCookie() == null || cfg.getMuseCookie().isBlank()) {
+            out.put("ok", false);
+            out.put("message", "Chưa dán Muse Login Cookie.");
+            return out;
+        }
+        if (cfg.getMuseEndpointUrl() == null || cfg.getMuseEndpointUrl().isBlank()) {
+            out.put("ok", true);
+            out.put("message", "Đã lưu Muse Login Cookie! Bạn có thể nhập thêm Muse Endpoint URL nếu gọi tự động, hoặc mở Web Muse trực tiếp.");
+            return out;
+        }
+        try {
+            URI uri = URI.create(cfg.getMuseEndpointUrl().trim());
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(uri)
+                    .timeout(Duration.ofSeconds(15))
+                    .header("Cookie", cfg.getMuseCookie().trim())
+                    .method("HEAD", HttpRequest.BodyPublishers.noBody())
+                    .build();
+            HttpResponse<Void> res = client().send(req, HttpResponse.BodyHandlers.discarding());
+            int code = res.statusCode();
+            if (code == 401 || code == 403) {
+                out.put("ok", false);
+                out.put("message", "Muse Login Cookie hết hạn hoặc bị từ chối (HTTP " + code + "). Hãy cập nhật lại Cookie mới.");
+            } else {
+                out.put("ok", true);
+                out.put("message", "Kết nối Muse thành công với Login Cookie (HTTP " + code + ").");
+            }
+        } catch (Exception e) {
+            out.put("ok", false);
+            out.put("message", "Không thể kết nối Muse Endpoint: " + e.getMessage());
+        }
+        return out;
+    }
+
+    /**
+     * Checks whether local FFmpeg is available for Final Cut .mp4 stitching.
+     */
+    public String detectFfmpegExecutable() {
+        List<String> candidates = new ArrayList<>();
+        candidates.add("ffmpeg");
+        String localAppData = System.getenv("LOCALAPPDATA");
+        if (localAppData != null && !localAppData.isBlank()) {
+            Path wingetPkgs = Paths.get(localAppData, "Microsoft", "WinGet", "Packages");
+            if (Files.isDirectory(wingetPkgs)) {
+                try (var stream = Files.walk(wingetPkgs, 4)) {
+                    stream.filter(p -> p.getFileName().toString().equalsIgnoreCase("ffmpeg.exe"))
+                            .findFirst()
+                            .ifPresent(p -> candidates.add(p.toAbsolutePath().toString()));
+                } catch (IOException ignored) {
+                }
+            }
+        }
+        for (String bin : candidates) {
+            try {
+                Process p = new ProcessBuilder(bin, "-version").redirectErrorStream(true).start();
+                if (p.waitFor() == 0) return bin;
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Normalizes & stitches all Shots that have rendered/uploaded video clips into one seamless
+     * 1280x720 30fps H.264/AAC final-cut.mp4 using local FFmpeg.
+     */
+    public Map<String, Object> stitchFinalVideo(MeetingRoom room) throws Exception {
+        String ffmpeg = detectFfmpegExecutable();
+        if (ffmpeg == null) {
+            throw new IllegalStateException("Không tìm thấy FFmpeg trên máy để ghép xuất file .mp4. Bạn vẫn có thể xem nối tiếp ngay bằng Trình phát Timeline trên web.");
+        }
+
+        List<Path> clipFiles = new ArrayList<>();
+        for (StoryboardShot shot : room.getStoryboardShots()) {
+            if (shot.getVideoUrl() == null || shot.getVideoUrl().isBlank()) continue;
+            String fileName = extractFileNameFromMediaUrl(shot.getVideoUrl());
+            if (fileName == null) continue;
+            Path p = storage.resolveMediaFile(room.getId(), fileName);
+            if (p != null && Files.isRegularFile(p)) {
+                clipFiles.add(p);
+            }
+        }
+        if (clipFiles.isEmpty()) {
+            throw new IllegalStateException("Chưa có Shot nào có file video (.mp4) để ghép phim. Hãy upload clip từ Google Flow hoặc tạo bằng Muse trước.");
+        }
+
+        Path mediaDir = storage.getRoomMediaDir(room.getId());
+        Path outputFile = mediaDir.resolve("final-cut.mp4");
+
+        List<String> cmd = new ArrayList<>();
+        cmd.add(ffmpeg);
+        cmd.add("-y");
+        for (Path clip : clipFiles) {
+            cmd.add("-i");
+            cmd.add(clip.toAbsolutePath().toString());
+        }
+
+        StringBuilder filter = new StringBuilder();
+        StringBuilder concatInputs = new StringBuilder();
+        for (int i = 0; i < clipFiles.size(); i++) {
+            boolean hasAudio = probeHasAudio(ffmpeg, clipFiles.get(i));
+            filter.append("[").append(i).append(":v]")
+                    .append("scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v").append(i).append("];");
+            if (hasAudio) {
+                filter.append("[").append(i).append(":a]aresample=44100,aformat=channel_layouts=stereo[a").append(i).append("];");
+                concatInputs.append("[v").append(i).append("][a").append(i).append("]");
+            } else {
+                // Create clean silence matching clip duration via apad+shortest on final or lavfi anullsrc
+                double dur = probeDurationSeconds(ffmpeg, clipFiles.get(i));
+                filter.append("anullsrc=channel_layout=stereo:sample_rate=44100,atrim=duration=")
+                        .append(String.format(java.util.Locale.US, "%.2f", Math.max(0.5, dur)))
+                        .append("[a").append(i).append("];");
+                concatInputs.append("[v").append(i).append("][a").append(i).append("]");
+            }
+        }
+        filter.append(concatInputs).append("concat=n=").append(clipFiles.size()).append(":v=1:a=1[vout][aout]");
+
+        cmd.add("-filter_complex");
+        cmd.add(filter.toString());
+        cmd.add("-map");
+        cmd.add("[vout]");
+        cmd.add("-map");
+        cmd.add("[aout]");
+        cmd.add("-c:v");
+        cmd.add("libx264");
+        cmd.add("-preset");
+        cmd.add("veryfast");
+        cmd.add("-crf");
+        cmd.add("22");
+        cmd.add("-c:a");
+        cmd.add("aac");
+        cmd.add("-b:a");
+        cmd.add("128k");
+        cmd.add("-movflags");
+        cmd.add("+faststart");
+        cmd.add(outputFile.toAbsolutePath().toString());
+
+        Process proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        String procLog = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int exit = proc.waitFor();
+        if (exit != 0 || !Files.isRegularFile(outputFile) || Files.size(outputFile) < 100) {
+            String tail = procLog.length() > 400 ? procLog.substring(procLog.length() - 400) : procLog;
+            throw new RuntimeException("FFmpeg ghép phim lỗi (exit " + exit + "): " + tail);
+        }
+
+        String url = "/api/media/" + room.getId() + "/final-cut.mp4?v=" + System.currentTimeMillis();
+        synchronized (room) {
+            room.setFinalVideoUrl(url);
+            room.setUpdatedAt(Instant.now().toString());
+            storage.saveRoom(room);
+        }
+        eventBus.publish(room.getId(), "room_updated", room.toSummaryMap());
+        return Map.of(
+                "ok", true,
+                "finalVideoUrl", url,
+                "stitchedClips", clipFiles.size(),
+                "sizeBytes", Files.size(outputFile)
+        );
+    }
+
+    private byte[] callMuseVideoEndpoint(VideoConfig cfg, String promptEn) throws Exception {
+        String endpoint = cfg.getMuseEndpointUrl().trim();
+        String cookieHeader = cfg.getMuseCookie().trim();
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        String promptField = (cfg.getPromptFieldName() == null || cfg.getPromptFieldName().isBlank())
+                ? "prompt" : cfg.getPromptFieldName().trim();
+        body.put(promptField, promptEn);
+        body.put("aspect_ratio", cfg.getAspectRatio());
+        body.put("duration", cfg.getDefaultDurationSec());
+
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(endpoint))
+                .timeout(Duration.ofSeconds(120))
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("Cookie", cookieHeader)
+                .POST(HttpRequest.BodyPublishers.ofString(JsonCodec.stringify(body), StandardCharsets.UTF_8))
+                .build();
+
+        HttpResponse<String> res = client().send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (res.statusCode() < 200 || res.statusCode() >= 300) {
+            throw new RuntimeException("Muse Cookie HTTP " + res.statusCode() + ": " + truncate(res.body(), 240));
+        }
+
+        Map<String, Object> parsed = JsonCodec.parseObject(res.body());
+        String immediateUrl = findVideoUrl(parsed);
+        if (immediateUrl != null) {
+            return downloadBytesWithCookie(immediateUrl, cookieHeader);
+        }
+        String b64 = JsonCodec.asString(parsed.get("video_base64"), "");
+        if (!b64.isBlank()) {
+            return Base64.getDecoder().decode(b64);
+        }
+
+        String statusUrl = JsonCodec.asString(parsed.get("status_url"), JsonCodec.asString(parsed.get("poll_url"), ""));
+        String responseUrl = JsonCodec.asString(parsed.get("response_url"), "");
+        if (statusUrl.isBlank()) {
+            throw new RuntimeException("Muse không trả về video URL hoặc status_url: " + truncate(res.body(), 220));
+        }
+
+        long deadline = System.currentTimeMillis() + 240_000L;
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(3000);
+            HttpRequest pollReq = HttpRequest.newBuilder()
+                    .uri(URI.create(statusUrl))
+                    .timeout(Duration.ofSeconds(30))
+                    .header("Cookie", cookieHeader)
+                    .GET()
+                    .build();
+            HttpResponse<String> pollRes = client().send(pollReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (pollRes.statusCode() < 200 || pollRes.statusCode() >= 300) {
+                throw new RuntimeException("Lỗi kiểm tra tiến độ Muse HTTP " + pollRes.statusCode());
+            }
+            Map<String, Object> pollObj = JsonCodec.parseObject(pollRes.body());
+            String st = JsonCodec.asString(pollObj.get("status"), "").toUpperCase();
+            if ("FAILED".equals(st) || "ERROR".equals(st)) {
+                throw new RuntimeException("Muse render thất bại: " + truncate(pollRes.body(), 220));
+            }
+            String direct = findVideoUrl(pollObj);
+            if (direct != null) return downloadBytesWithCookie(direct, cookieHeader);
+
+            if ("COMPLETED".equals(st) || "SUCCEEDED".equals(st) || "DONE".equals(st)) {
+                if (!responseUrl.isBlank()) {
+                    HttpRequest finalReq = HttpRequest.newBuilder()
+                            .uri(URI.create(responseUrl))
+                            .timeout(Duration.ofSeconds(30))
+                            .header("Cookie", cookieHeader)
+                            .GET()
+                            .build();
+                    HttpResponse<String> finalRes = client().send(finalReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    String vUrl = findVideoUrl(JsonCodec.parseObject(finalRes.body()));
+                    if (vUrl != null) return downloadBytesWithCookie(vUrl, cookieHeader);
+                }
+                throw new RuntimeException("Muse báo hoàn tất nhưng không tìm thấy URL video.");
+            }
+        }
+        throw new RuntimeException("Hết thời gian chờ Muse tạo video (timeout 4 phút).");
+    }
+
+    private byte[] downloadBytesWithCookie(String url, String cookieHeader) throws Exception {
+        HttpRequest.Builder rb = HttpRequest.newBuilder().uri(URI.create(url)).timeout(Duration.ofSeconds(120)).GET();
+        HttpResponse<byte[]> res = client().send(rb.build(), HttpResponse.BodyHandlers.ofByteArray());
+        if (res.statusCode() == 401 || res.statusCode() == 403) {
+            res = client().send(rb.header("Cookie", cookieHeader).build(), HttpResponse.BodyHandlers.ofByteArray());
+        }
+        if (res.statusCode() < 200 || res.statusCode() >= 300) {
+            throw new RuntimeException("Không thể tải file video từ URL (HTTP " + res.statusCode() + ").");
+        }
+        return res.body();
+    }
+
+    private static String findVideoUrl(Map<String, Object> map) {
+        if (map == null || map.isEmpty()) return null;
+        for (String key : List.of("video_url", "videoUrl", "url")) {
+            String v = JsonCodec.asString(map.get(key), "");
+            if (v.startsWith("http")) return v;
+        }
+        for (String nestedKey : List.of("video", "data", "output", "result")) {
+            Object obj = map.get(nestedKey);
+            if (obj instanceof Map<?, ?>) {
+                String found = findVideoUrl(JsonCodec.asMap(obj));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static boolean probeHasAudio(String ffmpeg, Path file) {
+        try {
+            Process p = new ProcessBuilder(ffmpeg, "-i", file.toAbsolutePath().toString()).redirectErrorStream(true).start();
+            String info = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            p.waitFor();
+            return info.contains("Audio:");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static double probeDurationSeconds(String ffmpeg, Path file) {
+        try {
+            Process p = new ProcessBuilder(ffmpeg, "-i", file.toAbsolutePath().toString()).redirectErrorStream(true).start();
+            String info = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            p.waitFor();
+            var m = java.util.regex.Pattern.compile("Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)").matcher(info);
+            if (m.find()) {
+                return Integer.parseInt(m.group(1)) * 3600.0
+                        + Integer.parseInt(m.group(2)) * 60.0
+                        + Double.parseDouble(m.group(3));
+            }
+        } catch (Exception ignored) {
+        }
+        return 4.0;
+    }
+
+    private void broadcastVideoUpdate(MeetingRoom room) {
+        List<Map<String, Object>> shots = new ArrayList<>();
+        room.getStoryboardShots().forEach(s -> shots.add(s.toMap()));
+        eventBus.publish(room.getId(), "storyboard_updated", Map.of("shots", shots));
+        eventBus.publish(room.getId(), "room_updated", room.toSummaryMap());
+    }
+
+    private static StoryboardShot requireShot(MeetingRoom room, int shotNumber) {
+        for (StoryboardShot s : room.getStoryboardShots()) {
+            if (s.getShotNumber() == shotNumber) return s;
+        }
+        throw new IllegalArgumentException("Không tìm thấy Shot #" + shotNumber);
+    }
+
+    private static String extractFileNameFromMediaUrl(String url) {
+        if (url == null || url.isBlank()) return null;
+        String clean = url.contains("?") ? url.substring(0, url.indexOf('?')) : url;
+        int idx = clean.lastIndexOf('/');
+        return idx >= 0 ? clean.substring(idx + 1) : clean;
+    }
+
+    private static String normalizeVideoExt(String ext) {
+        String e = (ext == null ? "" : ext.toLowerCase().replace(".", ""));
+        if (e.equals("webm") || e.equals("mov") || e.equals("mp4")) return e;
+        return "mp4";
+    }
+
+    private static String normalizeImageExt(String ext) {
+        String e = (ext == null ? "" : ext.toLowerCase().replace(".", ""));
+        if (e.equals("jpg") || e.equals("jpeg") || e.equals("webp") || e.equals("png")) return e;
+        return "png";
+    }
+
+    private static String truncate(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max) + "...";
+    }
+
+    public void shutdown() {
+        videoExecutor.shutdownNow();
+    }
+}

@@ -1,0 +1,17 @@
+# Build outputs
+target/
+*.class
+*.jar
+*.war
+
+# Local runtime data, user configs, cookies, rooms & generated media
+data/
+
+# IDE & OS files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
